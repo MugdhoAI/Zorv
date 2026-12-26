@@ -12,7 +12,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <random>
+#include <span>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -240,7 +244,9 @@ void test_binary_codec_large_batches_and_malformed_counts(TestRunner& tr) {
     auto large_sv_bytes = crdt::codec::encode_state_vector(large_sv);
     auto large_sv_decoded = crdt::codec::decode_state_vector(large_sv_bytes);
     CHECK(tr, large_sv_decoded.has_value());
-    CHECK(tr, *large_sv_decoded == large_sv);
+    if (large_sv_decoded.has_value()) {
+        CHECK(tr, large_sv_decoded.value() == large_sv);
+    }
 
     auto malformed_count = [](std::vector<uint8_t> bytes) {
         crdt::codec::write_varint_u64(bytes, 100);

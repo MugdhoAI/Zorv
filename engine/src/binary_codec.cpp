@@ -1,8 +1,14 @@
 #include "binary_codec.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
+#include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace crdt::codec {
 
@@ -203,9 +209,7 @@ bool read_varint_u64(std::span<const uint8_t>& input, uint64_t& out) {
         return false;
     }
 
-    const uint8_t* cursor = input.data();
-    const uint8_t* end = cursor + input.size();
-    uint8_t first = *cursor;
+    const uint8_t first = input.front();
     if (first < 0x80U) {
         out = first;
         input = input.subspan(1);
@@ -214,22 +218,22 @@ bool read_varint_u64(std::span<const uint8_t>& input, uint64_t& out) {
 
     uint64_t result = static_cast<uint64_t>(first & 0x7FU);
     uint32_t shift = 7;
-    ++cursor;
+    size_t consumed = 1;
     for (size_t i = 1; i < 10; ++i) {
-        if (cursor == end) {
-            input = input.subspan(static_cast<size_t>(cursor - input.data()));
+        if (consumed >= input.size()) {
+            input = input.subspan(consumed);
             return false;
         }
-        uint8_t byte = *cursor;
-        ++cursor;
+        const uint8_t byte = input[consumed];
+        ++consumed;
         if (i == 9 && (byte & 0xFEU) != 0) {
-            input = input.subspan(static_cast<size_t>(cursor - input.data()));
+            input = input.subspan(consumed);
             return false;
         }
         result |= static_cast<uint64_t>(byte & 0x7FU) << shift;
         if ((byte & 0x80U) == 0) {
             out = result;
-            input = input.subspan(static_cast<size_t>(cursor - input.data()));
+            input = input.subspan(consumed);
             return true;
         }
         shift += 7U;
@@ -371,14 +375,11 @@ bool apply_delta(YataDoc& doc, std::span<const uint8_t> data) {
         doc.integrate(op);
     }
     for (const auto& del : deletes) {
-        doc.integrate(Operation{
-            Operation::Kind::Delete,
-            del.id,
-            std::nullopt,
-            std::nullopt,
-            std::string{},
-            del.delete_len,
-        });
+        Operation op;
+        op.kind = Operation::Kind::Delete;
+        op.id = del.id;
+        op.delete_len = del.delete_len;
+        doc.integrate(op);
     }
     return true;
 }
