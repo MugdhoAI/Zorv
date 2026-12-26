@@ -225,8 +225,8 @@ void test_binary_codec_large_batches_and_malformed_counts(TestRunner& tr) {
     CHECK(tr, !crdt::codec::read_varint_u64(truncated_span, decoded_u64));
     CHECK(tr, truncated_span.empty());
 
-    std::vector<uint8_t> overflowing_varint(9, 0xFFU);
-    overflowing_varint.push_back(0x02U);
+    std::vector<uint8_t> overflowing_varint(10, 0xFFU);
+    overflowing_varint.back() = 0x02U;
     std::span<const uint8_t> overflowing_span(overflowing_varint);
     CHECK(tr, !crdt::codec::read_varint_u64(overflowing_span, decoded_u64));
     CHECK(tr, overflowing_span.empty());
