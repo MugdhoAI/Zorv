@@ -214,6 +214,115 @@ void test_binary_codec_roundtrip(TestRunner& tr) {
     CHECK(tr, !crdt::codec::apply_delta(empty_doc, truncated));
 }
 
+void test_binary_codec_large_batches_and_malformed_counts(TestRunner& tr) {
+    std::vector<uint8_t> truncated_varint{0x80U};
+    std::span<const uint8_t> truncated_span(truncated_varint);
+    uint64_t decoded_u64 = 0;
+    CHECK(tr, !crdt::codec::read_varint_u64(truncated_span, decoded_u64));
+    CHECK(tr, truncated_span.empty());
+
+    std::vector<uint8_t> overflowing_varint(9, 0xFFU);
+    overflowing_varint.push_back(0x02U);
+    std::span<const uint8_t> overflowing_span(overflowing_varint);
+    CHECK(tr, !crdt::codec::read_varint_u64(overflowing_span, decoded_u64));
+    CHECK(tr, overflowing_span.empty());
+
+    std::vector<uint8_t> too_wide_u32;
+    crdt::codec::write_varint_u64(too_wide_u32, std::numeric_limits<uint64_t>::max());
+    std::span<const uint8_t> too_wide_span(too_wide_u32);
+    uint32_t decoded_u32 = 0;
+    CHECK(tr, !crdt::codec::read_varint_u32(too_wide_span, decoded_u32));
+
+    StateVector large_sv;
+    for (uint64_t i = 0; i < 4096; ++i) {
+        large_sv.update(1000000ULL + i * 131ULL, static_cast<uint32_t>(i * 17ULL));
+    }
+    auto large_sv_bytes = crdt::codec::encode_state_vector(large_sv);
+    auto large_sv_decoded = crdt::codec::decode_state_vector(large_sv_bytes);
+    CHECK(tr, large_sv_decoded.has_value());
+    CHECK(tr, *large_sv_decoded == large_sv);
+
+    auto malformed_count = [](std::vector<uint8_t> bytes) {
+        crdt::codec::write_varint_u64(bytes, 100);
+        bytes.insert(bytes.end(), 10, 0);
+        return bytes;
+    };
+    CHECK(tr, !crdt::codec::decode_state_vector(malformed_count({})).has_value());
+
+    constexpr uint32_t kInsertOps = 2048;
+    constexpr uint32_t kCharsPerOp = 16;
+    constexpr uint32_t kDeleteOps = 1024;
+    std::vector<uint8_t> delta;
+    crdt::codec::write_varint_u64(delta, kInsertOps);
+    for (uint32_t i = 0; i < kInsertOps; ++i) {
+        delta.push_back(i == 0 ? 0x00U : 0x02U);
+        crdt::codec::write_varint_u64(delta, 77);
+        crdt::codec::write_varint_u32(delta, i * kCharsPerOp);
+        if (i != 0) {
+            crdt::codec::write_varint_u64(delta, 77);
+            crdt::codec::write_varint_u32(delta, i * kCharsPerOp - 1);
+        }
+        std::string text(kCharsPerOp, static_cast<char>('a' + static_cast<int>(i % 26)));
+        crdt::codec::write_varint_u64(delta, text.size());
+        delta.insert(delta.end(), text.begin(), text.end());
+    }
+    crdt::codec::write_varint_u64(delta, kDeleteOps);
+    for (uint32_t i = 0; i < kDeleteOps; ++i) {
+        crdt::codec::write_varint_u64(delta, 77);
+        crdt::codec::write_varint_u32(delta, i);
+        crdt::codec::write_varint_u32(delta, 1);
+    }
+
+    YataDoc large_doc(88);
+    CHECK(tr, crdt::codec::apply_delta(large_doc, delta));
+    std::string expected_text;
+    for (uint32_t i = kDeleteOps / kCharsPerOp; i < kInsertOps; ++i) {
+        expected_text.append(kCharsPerOp, static_cast<char>('a' + static_cast<int>(i % 26)));
+    }
+    CHECK(tr, large_doc.get_text() == expected_text);
+    CHECK(tr, large_doc.get_stats().pending_ops == 0);
+
+    YataDoc malformed_doc(89);
+    CHECK(tr, !crdt::codec::apply_delta(malformed_doc, malformed_count({})));
+    std::vector<uint8_t> malformed_deletes;
+    crdt::codec::write_varint_u64(malformed_deletes, 0);
+    malformed_deletes = malformed_count(malformed_deletes);
+    CHECK(tr, !crdt::codec::apply_delta(malformed_doc, malformed_deletes));
+    CHECK(tr, malformed_doc.get_text().empty());
+
+    crdt::ZorvMap map_source(1);
+    for (size_t i = 0; i < 1024; ++i) {
+        map_source.set("key_" + std::to_string(i), std::string(32, static_cast<char>('a' + static_cast<int>(i % 26))));
+    }
+    crdt::ZorvMap map_dest(2);
+    CHECK(tr, crdt::codec::apply_map_delta(map_dest, crdt::codec::encode_map_delta(map_source)));
+    CHECK(tr, map_dest.active_entries().size() == 1024);
+    CHECK(tr, map_dest.get("key_1023") == map_source.get("key_1023"));
+    CHECK(tr, !crdt::codec::apply_map_delta(map_dest, malformed_count({1, 2})));
+
+    crdt::ZorvList list_source(1);
+    for (size_t i = 0; i < 512; ++i) {
+        list_source.insert(i, std::string(32, static_cast<char>('a' + static_cast<int>(i % 26))));
+    }
+    crdt::ZorvList list_dest(2);
+    CHECK(tr, crdt::codec::apply_list_delta(list_dest, crdt::codec::encode_list_delta(list_source)));
+    CHECK(tr, list_dest.items() == list_source.items());
+    CHECK(tr, !crdt::codec::apply_list_delta(list_dest, malformed_count({1, 3})));
+
+    crdt::MarkSet marks_source(1);
+    for (uint32_t i = 0; i < 512; ++i) {
+        marks_source.add_mark(
+            ItemId{77, i * 2},
+            ItemId{77, i * 2 + 1},
+            "attr_" + std::to_string(i),
+            std::string(32, static_cast<char>('a' + static_cast<int>(i % 26))));
+    }
+    crdt::MarkSet marks_dest(2);
+    CHECK(tr, crdt::codec::apply_marks_delta(marks_dest, crdt::codec::encode_marks_delta(marks_source)));
+    CHECK(tr, marks_dest.all_ops() == marks_source.all_ops());
+    CHECK(tr, !crdt::codec::apply_marks_delta(marks_dest, malformed_count({1, 4})));
+}
+
 void test_pending_out_of_order_flush(TestRunner& tr) {
     YataDoc producer(1);
     Operation op0 = producer.local_insert(0, "a");
@@ -1030,6 +1139,7 @@ int main() {
     tr.run("concurrent_insert_at_index_0", [&] { test_concurrent_insert_at_index_0(tr); });
     tr.run("rle_split_and_tombstone", [&] { test_rle_split_and_tombstone(tr); });
     tr.run("binary_codec_roundtrip", [&] { test_binary_codec_roundtrip(tr); });
+    tr.run("binary_codec_large_batches_and_malformed_counts", [&] { test_binary_codec_large_batches_and_malformed_counts(tr); });
     tr.run("pending_out_of_order_flush", [&] { test_pending_out_of_order_flush(tr); });
     tr.run("fuzz_convergence_5_peers_100k_ops", [&] { test_fuzz_convergence_5_peers_100k_ops(tr); });
     tr.run("evil_inputs_and_idempotency", [&] { test_evil_inputs_and_idempotency(tr); });
