@@ -209,10 +209,11 @@ test('WebRTC delta-sync: state vector on open, drop, offline edits, reconnect co
     await peerA.goto('/?mode=webrtc');
     const editorA = peerA.locator('.cm-content');
     await expect(editorA).toBeVisible();
-    await expect(peerA).toHaveURL(/\?room=studio-[0-9a-f]+#key=.+/);
-    const roomUrl = peerA.url().replace('#', '&mode=webrtc#');
+    await expect(peerA).toHaveURL(/\?mode=webrtc&room=studio-[0-9a-f]+#key=.+/);
+    const roomUrl = new URL(peerA.url());
+    roomUrl.searchParams.set('mode', 'webrtc');
 
-    await peerB.goto(roomUrl);
+    await peerB.goto(roomUrl.toString());
     const editorB = peerB.locator('.cm-content');
     await expect(editorB).toBeVisible();
 
