@@ -76,8 +76,11 @@ bool read_u8(std::span<const uint8_t>& input, uint8_t& out) {
 
 void write_string(std::vector<uint8_t>& out, std::string_view s) {
     write_varint_u64(out, static_cast<uint64_t>(s.size()));
-    const auto* raw = reinterpret_cast<const uint8_t*>(s.data());
-    out.insert(out.end(), raw, raw + s.size());
+    const size_t old_size = out.size();
+    out.resize(old_size + s.size());
+    if (!s.empty()) {
+        std::memcpy(out.data() + old_size, s.data(), s.size());
+    }
 }
 
 bool read_string_view(std::span<const uint8_t>& input, std::string_view& out) {
@@ -160,7 +163,7 @@ bool read_operation_from(std::span<const uint8_t>& input, Operation& op) {
     }
     if (op.kind == Operation::Kind::Insert) {
         if ((flags & 0x02U) != 0) {
-            op.left_origin.emplace();
+            op.left_origin = ItemId{};
             if (!read_item_id(input, *op.left_origin)) {
                 return false;
             }
@@ -168,7 +171,7 @@ bool read_operation_from(std::span<const uint8_t>& input, Operation& op) {
             op.left_origin.reset();
         }
         if ((flags & 0x04U) != 0) {
-            op.right_origin.emplace();
+            op.right_origin = ItemId{};
             if (!read_item_id(input, *op.right_origin)) {
                 return false;
             }
@@ -343,7 +346,8 @@ bool apply_delta(YataDoc& doc, std::span<const uint8_t> data) {
     std::vector<Operation> inserts;
     inserts.reserve(static_cast<size_t>(insert_count));
     for (uint64_t i = 0; i < insert_count; ++i) {
-        Operation& op = inserts.emplace_back();
+        inserts.emplace_back();
+        Operation& op = inserts.back();
         if (!read_operation_from(data, op) || op.kind != Operation::Kind::Insert) {
             return false;
         }
@@ -359,7 +363,8 @@ bool apply_delta(YataDoc& doc, std::span<const uint8_t> data) {
     std::vector<DeleteRecord> deletes;
     deletes.reserve(static_cast<size_t>(delete_count));
     for (uint64_t i = 0; i < delete_count; ++i) {
-        DeleteRecord& del = deletes.emplace_back();
+        deletes.emplace_back();
+        DeleteRecord& del = deletes.back();
         if (!read_varint_u64(data, del.id.client_id) ||
             !read_varint_u32(data, del.id.clock) ||
             !read_varint_u32(data, del.delete_len)) {
@@ -424,7 +429,8 @@ bool apply_map_delta(ZorvMap& map, std::span<const uint8_t> data) {
     std::vector<MapEntry> parsed;
     parsed.reserve(static_cast<size_t>(count));
     for (uint64_t i = 0; i < count; ++i) {
-        MapEntry& e = parsed.emplace_back();
+        parsed.emplace_back();
+        MapEntry& e = parsed.back();
         uint8_t del = 0;
         if (!read_string(data, e.key) ||
             !read_varint_u64(data, e.timestamp) ||
@@ -515,20 +521,21 @@ bool apply_list_delta(ZorvList& list, std::span<const uint8_t> data) {
         if (kind_raw != 0 && flags != 0x01U) {
             return false;
         }
-        ListOp& op = ops.emplace_back();
+        ops.emplace_back();
+        ListOp& op = ops.back();
         op.kind = kind_raw == 0 ? ListOp::Kind::Insert : ListOp::Kind::Delete;
         if (!read_item_id(data, op.id)) {
             return false;
         }
         if (op.kind == ListOp::Kind::Insert) {
             if ((flags & 0x02U) != 0) {
-                op.left_origin.emplace();
+                op.left_origin = ItemId{};
                 if (!read_item_id(data, *op.left_origin)) {
                     return false;
                 }
             }
             if ((flags & 0x04U) != 0) {
-                op.right_origin.emplace();
+                op.right_origin = ItemId{};
                 if (!read_item_id(data, *op.right_origin)) {
                     return false;
                 }
@@ -591,7 +598,8 @@ bool apply_marks_delta(MarkSet& marks, std::span<const uint8_t> data) {
     std::vector<MarkOp> ops;
     ops.reserve(static_cast<size_t>(count));
     for (uint64_t i = 0; i < count; ++i) {
-        MarkOp& op = ops.emplace_back();
+        ops.emplace_back();
+        MarkOp& op = ops.back();
         uint8_t act = 0;
         if (!read_item_id(data, op.id) ||
             !read_item_id(data, op.start) ||
